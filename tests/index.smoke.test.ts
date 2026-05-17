@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AgentStartedEvent, ExtensionContext, ProviderProfile, SettingsData } from '@aiderdesk/extensions';
 
-import AiderDeskCodexExtension, { advertisedInputBudget, parseRegistry, parseRegistryEntry } from '../index';
+import AiderDeskCodexExtension, { parseRegistry, parseRegistryEntry } from '../index';
 
 const stubContext = { log: () => {} } as unknown as ExtensionContext;
 
@@ -86,7 +86,7 @@ describe('AiderDeskCodexExtension', () => {
       expect(result.models?.every((m) => m.providerId === 'test-profile')).toBe(true);
     });
 
-    it('advertises a buffered maxInputTokens (contextWindow - output - headroom), not the raw window', async () => {
+    it('advertises the full context window as maxInputTokens and reserves output via maxOutputTokens', async () => {
       const ext = new AiderDeskCodexExtension();
       const [provider] = ext.getProviders(stubContext);
       if (!provider) throw new Error('expected at least one provider');
@@ -96,24 +96,12 @@ describe('AiderDeskCodexExtension', () => {
 
       const result = await provider.strategy.loadModels(profile, settings);
 
-      // Fallback models all use DEFAULT_CONTEXT_WINDOW (272_000); the advertised
-      // budget must reserve room for the worst-case output + headroom.
-      const expected = advertisedInputBudget(272000);
-      expect(result.models?.every((m) => m.maxInputTokens === expected)).toBe(true);
-      expect(result.models?.every((m) => (m.maxInputTokens ?? 0) < 272000)).toBe(true);
-    });
-  });
-
-  describe('advertisedInputBudget', () => {
-    it('subtracts output budget and safety headroom from the context window', () => {
-      // 272_000 − 128_000 (DEFAULT_MAX_OUTPUT_TOKENS) − 8_192 (headroom)
-      expect(advertisedInputBudget(272000)).toBe(135808);
-    });
-
-    it('floors at 1024 so a misconfigured tiny window never goes negative', () => {
-      expect(advertisedInputBudget(8000)).toBe(1024);
-      expect(advertisedInputBudget(100)).toBe(1024);
-      expect(advertisedInputBudget(0)).toBe(1024);
+      // AiderDesk treats maxInputTokens as the total context window and carves
+      // out maxOutputTokens for the response. Fallback models share the
+      // 272_000 DEFAULT_CONTEXT_WINDOW; output is reserved at 128_000.
+      expect(result.models?.every((m) => m.maxInputTokens === 272000)).toBe(true);
+      expect(result.models?.every((m) => m.maxOutputTokens === 128000)).toBe(true);
+      expect(result.models?.every((m) => m.maxOutputTokensLimit === 128000)).toBe(true);
     });
   });
 
