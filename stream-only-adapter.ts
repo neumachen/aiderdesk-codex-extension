@@ -10,6 +10,35 @@ import type {
   SharedV3Warning,
 } from '@ai-sdk/provider';
 
+// AiderDesk is on AI SDK v5 (V2 types: scalar `usage.outputTokens`, string
+// `finishReason`) but this extension speaks V3 (structured tokens, object
+// finishReason). AiderDesk's `createLlm` casts our wrapper as
+// `LanguageModelV2` at runtime, so V3-shaped values flow into AiderDesk's
+// renderer unchanged — and crash React with "Objects are not valid as a
+// React child (found: object with keys {total, text, reasoning})" when it
+// tries to render the structured `outputTokens`. These helpers flatten
+// the V3 shapes to what AiderDesk actually expects to render.
+
+const flattenUsage = (usage: LanguageModelV3Usage) => {
+  const inputTotal = usage.inputTokens?.total;
+  const outputTotal = usage.outputTokens?.total;
+  const totalTokens =
+    typeof inputTotal === 'number' || typeof outputTotal === 'number'
+      ? (inputTotal ?? 0) + (outputTotal ?? 0)
+      : undefined;
+  return {
+    inputTokens: inputTotal,
+    outputTokens: outputTotal,
+    totalTokens,
+    reasoningTokens: usage.outputTokens?.reasoning,
+    cachedInputTokens: usage.inputTokens?.cacheRead,
+  };
+};
+
+// V3's `unified` member is a strict subset of V2's union (V3 dropped V2's
+// 'unknown'), so the mapping is a plain field pick.
+const flattenFinishReason = (reason: LanguageModelV3FinishReason) => reason.unified;
+
 // The ChatGPT-backed Codex `/responses` endpoint rejects non-streaming requests
 // with `400 Bad Request: {"detail":"Stream must be set to true"}`. AiderDesk's
 // handoff conversation flow calls the model via `generateText` (non-streaming),
@@ -253,10 +282,14 @@ export const wrapStreamOnly = (model: LanguageModelV3): LanguageModelV3 => ({
       reader.releaseLock();
     }
 
+    // Flatten V3 structured usage / finishReason to V2-compatible shapes
+    // before returning. AiderDesk treats our wrapper as `LanguageModelV2`
+    // at runtime; surfacing V3-shaped values directly here lands them in
+    // the React renderer as objects and crashes with React #31.
     return {
       content,
-      finishReason,
-      usage,
+      finishReason: flattenFinishReason(finishReason) as unknown as LanguageModelV3FinishReason,
+      usage: flattenUsage(usage) as unknown as LanguageModelV3Usage,
       providerMetadata,
       warnings,
       request,

@@ -16,7 +16,9 @@ const stubCallOptions: LanguageModelV3CallOptions = {
 
 // V3 usage requires every sub-field to be set (not optional). These helpers
 // keep the per-test fixtures readable by hiding the cacheRead/noCache/raw
-// fields the adapter doesn't care about.
+// fields the adapter doesn't care about. These fixtures describe what the
+// INNER (V3) model emits on the stream; result assertions use the *expected*
+// helpers below, which model the flattened V2 shape the adapter returns.
 const mkUsage = (inputTotal: number, outputTotal: number): LanguageModelV3Usage => ({
   inputTokens: { total: inputTotal, noCache: inputTotal, cacheRead: undefined, cacheWrite: undefined },
   outputTokens: { total: outputTotal, text: outputTotal, reasoning: undefined },
@@ -26,6 +28,22 @@ const mkFinish = (unified: LanguageModelV3FinishReason['unified']): LanguageMode
   unified,
   raw: unified,
 });
+
+// The adapter flattens V3 structured usage/finishReason to V2 scalar/string
+// shapes (see stream-only-adapter.ts header). These helpers describe what
+// `doGenerate`'s return value should look like for a given V3 input.
+const expectedUsage = (inputTotal: number | undefined, outputTotal: number | undefined) => ({
+  inputTokens: inputTotal,
+  outputTokens: outputTotal,
+  totalTokens:
+    typeof inputTotal === 'number' || typeof outputTotal === 'number'
+      ? (inputTotal ?? 0) + (outputTotal ?? 0)
+      : undefined,
+  reasoningTokens: undefined,
+  cachedInputTokens: undefined,
+});
+
+const expectedFinish = (unified: LanguageModelV3FinishReason['unified']) => unified;
 
 const mkStream = (parts: LanguageModelV3StreamPart[]): ReadableStream<LanguageModelV3StreamPart> =>
   new ReadableStream<LanguageModelV3StreamPart>({
@@ -68,8 +86,8 @@ describe('wrapStreamOnly', () => {
     expect(inner.doStream).toHaveBeenCalledTimes(1);
     expect(inner.doGenerate).not.toHaveBeenCalled();
     expect(result.content).toEqual([{ type: 'text', text: 'Hello, world!', providerMetadata: undefined }]);
-    expect(result.finishReason).toEqual(mkFinish('stop'));
-    expect(result.usage).toEqual(mkUsage(5, 3));
+    expect(result.finishReason).toEqual(expectedFinish('stop'));
+    expect(result.usage).toEqual(expectedUsage(5, 3));
   });
 
   it('preserves stream-emission order across reasoning and text parts', async () => {
@@ -130,7 +148,7 @@ describe('wrapStreamOnly', () => {
     const result = await wrapStreamOnly(inner).doGenerate(stubCallOptions);
 
     expect(result.content).toEqual([{ type: 'tool-call', toolCallId: 'tc_1', toolName: 'do_thing', input: '{"a":1}' }]);
-    expect(result.finishReason).toEqual(mkFinish('tool-calls'));
+    expect(result.finishReason).toEqual(expectedFinish('tool-calls'));
   });
 
   it('passes doStream through to the inner model so streamText keeps its native streaming path', async () => {
