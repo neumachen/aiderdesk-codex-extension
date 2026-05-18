@@ -162,6 +162,67 @@ describe('wrapStreamOnly', () => {
     expect(inner.doStream).toHaveBeenCalledWith(expect.objectContaining({ foo: 'bar' }));
   });
 
+  it('flattens V3 finish chunks on the stream so AiderDesk gets V2-shaped usage/finishReason', async () => {
+    // Regression for React #31: AiderDesk reads usage.outputTokens off the
+    // 'finish' chunk as it arrives. Leaving it as the V3 structured object
+    // ({total, text, reasoning}) crashes the live token-usage UI mid-stream.
+    const inner = mkModel([
+      { type: 'stream-start', warnings: [] },
+      { type: 'text-start', id: 't1' },
+      { type: 'text-delta', id: 't1', delta: 'hi' },
+      { type: 'text-end', id: 't1' },
+      {
+        type: 'finish',
+        finishReason: mkFinish('stop'),
+        usage: mkUsage(7, 4),
+      },
+    ]);
+
+    const { stream } = await wrapStreamOnly(inner).doStream(stubCallOptions);
+    const parts: LanguageModelV3StreamPart[] = [];
+    const reader = stream.getReader();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) parts.push(value);
+    }
+    reader.releaseLock();
+
+    const finish = parts.find((p) => p.type === 'finish');
+    if (!finish || finish.type !== 'finish') throw new Error('expected a finish chunk');
+    expect(finish.usage).toEqual(expectedUsage(7, 4));
+    expect(finish.finishReason).toEqual(expectedFinish('stop'));
+  });
+
+  it('leaves non-finish chunks alone on the stream path', async () => {
+    const inner = mkModel([
+      { type: 'stream-start', warnings: [{ type: 'other', message: 'noted' }] },
+      { type: 'text-start', id: 't1' },
+      { type: 'text-delta', id: 't1', delta: 'hi' },
+      { type: 'text-end', id: 't1' },
+      {
+        type: 'finish',
+        finishReason: mkFinish('stop'),
+        usage: mkUsage(1, 1),
+      },
+    ]);
+
+    const { stream } = await wrapStreamOnly(inner).doStream(stubCallOptions);
+    const parts: LanguageModelV3StreamPart[] = [];
+    const reader = stream.getReader();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) parts.push(value);
+    }
+    reader.releaseLock();
+
+    expect(parts.map((p) => p.type)).toEqual(['stream-start', 'text-start', 'text-delta', 'text-end', 'finish']);
+    const streamStart = parts[0];
+    if (streamStart?.type !== 'stream-start') throw new Error('expected stream-start');
+    expect(streamStart.warnings).toEqual([{ type: 'other', message: 'noted' }]);
+  });
+
   it('strips maxOutputTokens before calling doStream (Codex rejects it as Unsupported parameter)', async () => {
     const inner = mkModel([]);
     const wrapped = wrapStreamOnly(inner);

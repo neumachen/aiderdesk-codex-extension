@@ -4,6 +4,7 @@ import type {
   LanguageModelV3Content,
   LanguageModelV3FinishReason,
   LanguageModelV3ResponseMetadata,
+  LanguageModelV3StreamPart,
   LanguageModelV3Usage,
   SharedV3Headers,
   SharedV3ProviderMetadata,
@@ -38,6 +39,20 @@ const flattenUsage = (usage: LanguageModelV3Usage) => {
 // V3's `unified` member is a strict subset of V2's union (V3 dropped V2's
 // 'unknown'), so the mapping is a plain field pick.
 const flattenFinishReason = (reason: LanguageModelV3FinishReason) => reason.unified;
+
+// Streaming counterpart to the doGenerate flattening. AiderDesk reads
+// `usage.outputTokens` off the 'finish' stream chunk as it arrives, so the
+// V3 structured shapes have to be collapsed mid-stream too — otherwise the
+// live token-usage UI hits React #31 on every streaming response, before
+// the non-streaming doGenerate path ever runs.
+const flattenStreamPart = (part: LanguageModelV3StreamPart): LanguageModelV3StreamPart => {
+  if (part.type !== 'finish') return part;
+  return {
+    ...part,
+    usage: flattenUsage(part.usage) as unknown as LanguageModelV3Usage,
+    finishReason: flattenFinishReason(part.finishReason) as unknown as LanguageModelV3FinishReason,
+  };
+};
 
 // The ChatGPT-backed Codex `/responses` endpoint rejects non-streaming requests
 // with `400 Bad Request: {"detail":"Stream must be set to true"}`. AiderDesk's
@@ -149,7 +164,17 @@ export const wrapStreamOnly = (model: LanguageModelV3): LanguageModelV3 => ({
   provider: model.provider,
   modelId: model.modelId,
   supportedUrls: model.supportedUrls,
-  doStream: (options) => model.doStream(sanitizeForCodex(options)),
+  doStream: async (options) => {
+    const { stream, request, response } = await model.doStream(sanitizeForCodex(options));
+    const transformed = stream.pipeThrough(
+      new TransformStream<LanguageModelV3StreamPart, LanguageModelV3StreamPart>({
+        transform(chunk, controller) {
+          controller.enqueue(flattenStreamPart(chunk));
+        },
+      }),
+    );
+    return { stream: transformed, request, response };
+  },
   doGenerate: async (options) => {
     const { stream, request, response: streamResponse } = await model.doStream(sanitizeForCodex(options));
 
