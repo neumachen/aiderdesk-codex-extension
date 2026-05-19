@@ -1,52 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import type {
-  LanguageModelV3,
-  LanguageModelV3CallOptions,
-  LanguageModelV3FinishReason,
-  LanguageModelV3StreamPart,
-  LanguageModelV3Usage,
-} from '@ai-sdk/provider';
+import type { LanguageModelV2, LanguageModelV2CallOptions, LanguageModelV2StreamPart } from '@ai-sdk/provider';
 
 import { formatStreamError, wrapStreamOnly } from '../stream-only-adapter';
 
-const stubCallOptions: LanguageModelV3CallOptions = {
+const stubCallOptions: LanguageModelV2CallOptions = {
   prompt: [],
-} as unknown as LanguageModelV3CallOptions;
+} as unknown as LanguageModelV2CallOptions;
 
-// V3 usage requires every sub-field to be set (not optional). These helpers
-// keep the per-test fixtures readable by hiding the cacheRead/noCache/raw
-// fields the adapter doesn't care about. These fixtures describe what the
-// INNER (V3) model emits on the stream; result assertions use the *expected*
-// helpers below, which model the flattened V2 shape the adapter returns.
-const mkUsage = (inputTotal: number, outputTotal: number): LanguageModelV3Usage => ({
-  inputTokens: { total: inputTotal, noCache: inputTotal, cacheRead: undefined, cacheWrite: undefined },
-  outputTokens: { total: outputTotal, text: outputTotal, reasoning: undefined },
-});
-
-const mkFinish = (unified: LanguageModelV3FinishReason['unified']): LanguageModelV3FinishReason => ({
-  unified,
-  raw: unified,
-});
-
-// The adapter flattens V3 structured usage/finishReason to V2 scalar/string
-// shapes (see stream-only-adapter.ts header). These helpers describe what
-// `doGenerate`'s return value should look like for a given V3 input.
-const expectedUsage = (inputTotal: number | undefined, outputTotal: number | undefined) => ({
-  inputTokens: inputTotal,
-  outputTokens: outputTotal,
-  totalTokens:
-    typeof inputTotal === 'number' || typeof outputTotal === 'number'
-      ? (inputTotal ?? 0) + (outputTotal ?? 0)
-      : undefined,
-  reasoningTokens: undefined,
-  cachedInputTokens: undefined,
-});
-
-const expectedFinish = (unified: LanguageModelV3FinishReason['unified']) => unified;
-
-const mkStream = (parts: LanguageModelV3StreamPart[]): ReadableStream<LanguageModelV3StreamPart> =>
-  new ReadableStream<LanguageModelV3StreamPart>({
+const mkStream = (parts: LanguageModelV2StreamPart[]): ReadableStream<LanguageModelV2StreamPart> =>
+  new ReadableStream<LanguageModelV2StreamPart>({
     start(controller) {
       for (const p of parts) controller.enqueue(p);
       controller.close();
@@ -54,10 +17,10 @@ const mkStream = (parts: LanguageModelV3StreamPart[]): ReadableStream<LanguageMo
   });
 
 const mkModel = (
-  parts: LanguageModelV3StreamPart[],
+  parts: LanguageModelV2StreamPart[],
   extras: { request?: { body?: unknown }; response?: { headers?: Record<string, string> } } = {},
-): LanguageModelV3 => ({
-  specificationVersion: 'v3',
+): LanguageModelV2 => ({
+  specificationVersion: 'v2',
   provider: 'codex-auth',
   modelId: 'gpt-5.5',
   supportedUrls: {},
@@ -75,8 +38,8 @@ describe('wrapStreamOnly', () => {
       { type: 'text-end', id: 't1' },
       {
         type: 'finish',
-        finishReason: mkFinish('stop'),
-        usage: mkUsage(5, 3),
+        finishReason: 'stop',
+        usage: { inputTokens: 5, outputTokens: 3, totalTokens: 8 },
       },
     ]);
 
@@ -86,8 +49,8 @@ describe('wrapStreamOnly', () => {
     expect(inner.doStream).toHaveBeenCalledTimes(1);
     expect(inner.doGenerate).not.toHaveBeenCalled();
     expect(result.content).toEqual([{ type: 'text', text: 'Hello, world!', providerMetadata: undefined }]);
-    expect(result.finishReason).toEqual(expectedFinish('stop'));
-    expect(result.usage).toEqual(expectedUsage(5, 3));
+    expect(result.finishReason).toBe('stop');
+    expect(result.usage).toEqual({ inputTokens: 5, outputTokens: 3, totalTokens: 8 });
   });
 
   it('preserves stream-emission order across reasoning and text parts', async () => {
@@ -101,8 +64,8 @@ describe('wrapStreamOnly', () => {
       { type: 'text-end', id: 't1' },
       {
         type: 'finish',
-        finishReason: mkFinish('stop'),
-        usage: mkUsage(1, 1),
+        finishReason: 'stop',
+        usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
       },
     ]);
 
@@ -123,8 +86,8 @@ describe('wrapStreamOnly', () => {
       { type: 'text-end', id: 't1' },
       {
         type: 'finish',
-        finishReason: mkFinish('stop'),
-        usage: mkUsage(1, 1),
+        finishReason: 'stop',
+        usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
       },
     ]);
 
@@ -140,94 +103,33 @@ describe('wrapStreamOnly', () => {
       { type: 'tool-call', toolCallId: 'tc_1', toolName: 'do_thing', input: '{"a":1}' },
       {
         type: 'finish',
-        finishReason: mkFinish('tool-calls'),
-        usage: mkUsage(1, 1),
+        finishReason: 'tool-calls',
+        usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
       },
     ]);
 
     const result = await wrapStreamOnly(inner).doGenerate(stubCallOptions);
 
     expect(result.content).toEqual([{ type: 'tool-call', toolCallId: 'tc_1', toolName: 'do_thing', input: '{"a":1}' }]);
-    expect(result.finishReason).toEqual(expectedFinish('tool-calls'));
+    expect(result.finishReason).toBe('tool-calls');
   });
 
   it('passes doStream through to the inner model so streamText keeps its native streaming path', async () => {
     const inner = mkModel([]);
     const wrapped = wrapStreamOnly(inner);
 
-    const opts = { foo: 'bar' } as unknown as LanguageModelV3CallOptions;
+    const opts = { foo: 'bar' } as unknown as LanguageModelV2CallOptions;
     await wrapped.doStream(opts);
 
     expect(inner.doStream).toHaveBeenCalledTimes(1);
     expect(inner.doStream).toHaveBeenCalledWith(expect.objectContaining({ foo: 'bar' }));
   });
 
-  it('flattens V3 finish chunks on the stream so AiderDesk gets V2-shaped usage/finishReason', async () => {
-    // Regression for React #31: AiderDesk reads usage.outputTokens off the
-    // 'finish' chunk as it arrives. Leaving it as the V3 structured object
-    // ({total, text, reasoning}) crashes the live token-usage UI mid-stream.
-    const inner = mkModel([
-      { type: 'stream-start', warnings: [] },
-      { type: 'text-start', id: 't1' },
-      { type: 'text-delta', id: 't1', delta: 'hi' },
-      { type: 'text-end', id: 't1' },
-      {
-        type: 'finish',
-        finishReason: mkFinish('stop'),
-        usage: mkUsage(7, 4),
-      },
-    ]);
-
-    const { stream } = await wrapStreamOnly(inner).doStream(stubCallOptions);
-    const parts: LanguageModelV3StreamPart[] = [];
-    const reader = stream.getReader();
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value) parts.push(value);
-    }
-    reader.releaseLock();
-
-    const finish = parts.find((p) => p.type === 'finish');
-    if (!finish || finish.type !== 'finish') throw new Error('expected a finish chunk');
-    expect(finish.usage).toEqual(expectedUsage(7, 4));
-    expect(finish.finishReason).toEqual(expectedFinish('stop'));
-  });
-
-  it('leaves non-finish chunks alone on the stream path', async () => {
-    const inner = mkModel([
-      { type: 'stream-start', warnings: [{ type: 'other', message: 'noted' }] },
-      { type: 'text-start', id: 't1' },
-      { type: 'text-delta', id: 't1', delta: 'hi' },
-      { type: 'text-end', id: 't1' },
-      {
-        type: 'finish',
-        finishReason: mkFinish('stop'),
-        usage: mkUsage(1, 1),
-      },
-    ]);
-
-    const { stream } = await wrapStreamOnly(inner).doStream(stubCallOptions);
-    const parts: LanguageModelV3StreamPart[] = [];
-    const reader = stream.getReader();
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value) parts.push(value);
-    }
-    reader.releaseLock();
-
-    expect(parts.map((p) => p.type)).toEqual(['stream-start', 'text-start', 'text-delta', 'text-end', 'finish']);
-    const streamStart = parts[0];
-    if (streamStart?.type !== 'stream-start') throw new Error('expected stream-start');
-    expect(streamStart.warnings).toEqual([{ type: 'other', message: 'noted' }]);
-  });
-
   it('strips maxOutputTokens before calling doStream (Codex rejects it as Unsupported parameter)', async () => {
     const inner = mkModel([]);
     const wrapped = wrapStreamOnly(inner);
 
-    const opts = { prompt: [], maxOutputTokens: 128000 } as unknown as LanguageModelV3CallOptions;
+    const opts = { prompt: [], maxOutputTokens: 128000 } as unknown as LanguageModelV2CallOptions;
     await wrapped.doStream(opts);
 
     const forwarded = (inner.doStream as ReturnType<typeof vi.fn>).mock.calls[0]?.[0];
@@ -242,13 +144,13 @@ describe('wrapStreamOnly', () => {
       { type: 'text-end', id: 't1' },
       {
         type: 'finish',
-        finishReason: mkFinish('stop'),
-        usage: mkUsage(1, 1),
+        finishReason: 'stop',
+        usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
       },
     ]);
     const wrapped = wrapStreamOnly(inner);
 
-    const opts = { prompt: [], maxOutputTokens: 128000 } as unknown as LanguageModelV3CallOptions;
+    const opts = { prompt: [], maxOutputTokens: 128000 } as unknown as LanguageModelV2CallOptions;
     await wrapped.doGenerate(opts);
 
     const forwarded = (inner.doStream as ReturnType<typeof vi.fn>).mock.calls[0]?.[0];
@@ -259,7 +161,7 @@ describe('wrapStreamOnly', () => {
     const inner = mkModel([]);
     const wrapped = wrapStreamOnly(inner);
 
-    const opts = { prompt: [], maxOutputTokens: 128000 } as unknown as LanguageModelV3CallOptions & {
+    const opts = { prompt: [], maxOutputTokens: 128000 } as unknown as LanguageModelV2CallOptions & {
       maxOutputTokens: number;
     };
     await wrapped.doStream(opts);
@@ -294,8 +196,8 @@ describe('wrapStreamOnly', () => {
         { type: 'text-end', id: 't1' },
         {
           type: 'finish',
-          finishReason: mkFinish('stop'),
-          usage: mkUsage(1, 1),
+          finishReason: 'stop',
+          usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
         },
       ],
       { request: { body: { foo: 'bar' } }, response: { headers: { 'x-request-id': 'abc' } } },
@@ -311,7 +213,7 @@ describe('wrapStreamOnly', () => {
     const inner = mkModel([]);
     const wrapped = wrapStreamOnly(inner);
 
-    expect(wrapped.specificationVersion).toBe('v3');
+    expect(wrapped.specificationVersion).toBe('v2');
     expect(wrapped.provider).toBe('codex-auth');
     expect(wrapped.modelId).toBe('gpt-5.5');
     expect(wrapped.supportedUrls).toBe(inner.supportedUrls);
@@ -324,8 +226,8 @@ describe('wrapStreamOnly', () => {
       { type: 'text-delta', id: 't1', delta: 'b' },
       {
         type: 'finish',
-        finishReason: mkFinish('stop'),
-        usage: mkUsage(1, 1),
+        finishReason: 'stop',
+        usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
       },
     ]);
 

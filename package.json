@@ -1,6 +1,6 @@
 {
   "name": "aiderdesk-codex-extension",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "AiderDesk extension that registers an OpenAI Codex provider authenticated against a pre-provisioned ChatGPT auth file. No browser OAuth — container-friendly.",
   "main": "index.ts",
   "author": "Kareem Hepburn",
@@ -20,7 +20,7 @@
     "check": "npm run typecheck && npm run lint && npm run format:check && npm test"
   },
   "dependencies": {
-    "@ai-sdk/openai": "^3.0.64"
+    "@ai-sdk/openai": "^2.0.106"
   },
   "devDependencies": {
     "@aiderdesk/extensions": "^0.15.0",

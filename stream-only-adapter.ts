@@ -1,58 +1,14 @@
 import type {
-  LanguageModelV3,
-  LanguageModelV3CallOptions,
-  LanguageModelV3Content,
-  LanguageModelV3FinishReason,
-  LanguageModelV3ResponseMetadata,
-  LanguageModelV3StreamPart,
-  LanguageModelV3Usage,
-  SharedV3Headers,
-  SharedV3ProviderMetadata,
-  SharedV3Warning,
+  LanguageModelV2,
+  LanguageModelV2CallOptions,
+  LanguageModelV2CallWarning,
+  LanguageModelV2Content,
+  LanguageModelV2FinishReason,
+  LanguageModelV2ResponseMetadata,
+  LanguageModelV2Usage,
+  SharedV2Headers,
+  SharedV2ProviderMetadata,
 } from '@ai-sdk/provider';
-
-// AiderDesk is on AI SDK v5 (V2 types: scalar `usage.outputTokens`, string
-// `finishReason`) but this extension speaks V3 (structured tokens, object
-// finishReason). AiderDesk's `createLlm` casts our wrapper as
-// `LanguageModelV2` at runtime, so V3-shaped values flow into AiderDesk's
-// renderer unchanged — and crash React with "Objects are not valid as a
-// React child (found: object with keys {total, text, reasoning})" when it
-// tries to render the structured `outputTokens`. These helpers flatten
-// the V3 shapes to what AiderDesk actually expects to render.
-
-const flattenUsage = (usage: LanguageModelV3Usage) => {
-  const inputTotal = usage.inputTokens?.total;
-  const outputTotal = usage.outputTokens?.total;
-  const totalTokens =
-    typeof inputTotal === 'number' || typeof outputTotal === 'number'
-      ? (inputTotal ?? 0) + (outputTotal ?? 0)
-      : undefined;
-  return {
-    inputTokens: inputTotal,
-    outputTokens: outputTotal,
-    totalTokens,
-    reasoningTokens: usage.outputTokens?.reasoning,
-    cachedInputTokens: usage.inputTokens?.cacheRead,
-  };
-};
-
-// V3's `unified` member is a strict subset of V2's union (V3 dropped V2's
-// 'unknown'), so the mapping is a plain field pick.
-const flattenFinishReason = (reason: LanguageModelV3FinishReason) => reason.unified;
-
-// Streaming counterpart to the doGenerate flattening. AiderDesk reads
-// `usage.outputTokens` off the 'finish' stream chunk as it arrives, so the
-// V3 structured shapes have to be collapsed mid-stream too — otherwise the
-// live token-usage UI hits React #31 on every streaming response, before
-// the non-streaming doGenerate path ever runs.
-const flattenStreamPart = (part: LanguageModelV3StreamPart): LanguageModelV3StreamPart => {
-  if (part.type !== 'finish') return part;
-  return {
-    ...part,
-    usage: flattenUsage(part.usage) as unknown as LanguageModelV3Usage,
-    finishReason: flattenFinishReason(part.finishReason) as unknown as LanguageModelV3FinishReason,
-  };
-};
 
 // The ChatGPT-backed Codex `/responses` endpoint rejects non-streaming requests
 // with `400 Bad Request: {"detail":"Stream must be set to true"}`. AiderDesk's
@@ -71,7 +27,7 @@ const flattenStreamPart = (part: LanguageModelV3StreamPart): LanguageModelV3Stre
 // standard OpenAI Responses API accepts it. AiderDesk sets `maxOutputTokens`
 // during handoff (and some streaming flows), so it must be cleared before the
 // call reaches the inner OpenAI Responses provider.
-const sanitizeForCodex = (options: LanguageModelV3CallOptions): LanguageModelV3CallOptions => ({
+const sanitizeForCodex = (options: LanguageModelV2CallOptions): LanguageModelV2CallOptions => ({
   ...options,
   maxOutputTokens: undefined,
 });
@@ -159,43 +115,32 @@ export const formatStreamError = (raw: unknown, modelId: string): Error => {
   return new Error(typeof raw === 'string' ? raw : JSON.stringify(raw), { cause: raw });
 };
 
-export const wrapStreamOnly = (model: LanguageModelV3): LanguageModelV3 => ({
-  specificationVersion: 'v3',
+export const wrapStreamOnly = (model: LanguageModelV2): LanguageModelV2 => ({
+  specificationVersion: 'v2',
   provider: model.provider,
   modelId: model.modelId,
   supportedUrls: model.supportedUrls,
-  doStream: async (options) => {
-    const { stream, request, response } = await model.doStream(sanitizeForCodex(options));
-    const transformed = stream.pipeThrough(
-      new TransformStream<LanguageModelV3StreamPart, LanguageModelV3StreamPart>({
-        transform(chunk, controller) {
-          controller.enqueue(flattenStreamPart(chunk));
-        },
-      }),
-    );
-    return { stream: transformed, request, response };
-  },
+  doStream: (options) => model.doStream(sanitizeForCodex(options)),
   doGenerate: async (options) => {
     const { stream, request, response: streamResponse } = await model.doStream(sanitizeForCodex(options));
 
     // Streamed text and reasoning arrive as start/delta*/end triples keyed by
     // id. We keep one mutable Content entry per id and append deltas in-place
     // so the final ordering matches the order the model emitted parts in.
-    const content: LanguageModelV3Content[] = [];
+    const content: LanguageModelV2Content[] = [];
     const textIndexById = new Map<string, number>();
     const reasoningIndexById = new Map<string, number>();
 
-    // 'other' is the safest default for the V3 unified finish reason if no
-    // 'finish' chunk arrives (V3 dropped V2's 'unknown' value).
-    let finishReason: LanguageModelV3FinishReason = { unified: 'other', raw: undefined };
-    let usage: LanguageModelV3Usage = {
-      inputTokens: { total: undefined, noCache: undefined, cacheRead: undefined, cacheWrite: undefined },
-      outputTokens: { total: undefined, text: undefined, reasoning: undefined },
+    let finishReason: LanguageModelV2FinishReason = 'unknown';
+    let usage: LanguageModelV2Usage = {
+      inputTokens: undefined,
+      outputTokens: undefined,
+      totalTokens: undefined,
     };
-    let providerMetadata: SharedV3ProviderMetadata | undefined;
-    let warnings: SharedV3Warning[] = [];
-    const responseMetadata: LanguageModelV3ResponseMetadata & {
-      headers?: SharedV3Headers;
+    let providerMetadata: SharedV2ProviderMetadata | undefined;
+    let warnings: LanguageModelV2CallWarning[] = [];
+    const responseMetadata: LanguageModelV2ResponseMetadata & {
+      headers?: SharedV2Headers;
       body?: unknown;
     } = {};
     if (streamResponse?.headers) responseMetadata.headers = streamResponse.headers;
@@ -233,7 +178,7 @@ export const wrapStreamOnly = (model: LanguageModelV3): LanguageModelV3 => ({
               textIndexById.set(value.id, idx);
               content.push({ type: 'text', text: '', providerMetadata: value.providerMetadata });
             }
-            const entry = content[idx] as LanguageModelV3Content & { type: 'text' };
+            const entry = content[idx] as LanguageModelV2Content & { type: 'text' };
             entry.text += value.delta;
             break;
           }
@@ -241,7 +186,7 @@ export const wrapStreamOnly = (model: LanguageModelV3): LanguageModelV3 => ({
           case 'text-end': {
             const idx = textIndexById.get(value.id);
             if (idx !== undefined && value.providerMetadata) {
-              const entry = content[idx] as LanguageModelV3Content & { type: 'text' };
+              const entry = content[idx] as LanguageModelV2Content & { type: 'text' };
               entry.providerMetadata = value.providerMetadata;
             }
             break;
@@ -262,7 +207,7 @@ export const wrapStreamOnly = (model: LanguageModelV3): LanguageModelV3 => ({
               reasoningIndexById.set(value.id, idx);
               content.push({ type: 'reasoning', text: '', providerMetadata: value.providerMetadata });
             }
-            const entry = content[idx] as LanguageModelV3Content & { type: 'reasoning' };
+            const entry = content[idx] as LanguageModelV2Content & { type: 'reasoning' };
             entry.text += value.delta;
             break;
           }
@@ -270,7 +215,7 @@ export const wrapStreamOnly = (model: LanguageModelV3): LanguageModelV3 => ({
           case 'reasoning-end': {
             const idx = reasoningIndexById.get(value.id);
             if (idx !== undefined && value.providerMetadata) {
-              const entry = content[idx] as LanguageModelV3Content & { type: 'reasoning' };
+              const entry = content[idx] as LanguageModelV2Content & { type: 'reasoning' };
               entry.providerMetadata = value.providerMetadata;
             }
             break;
@@ -278,7 +223,6 @@ export const wrapStreamOnly = (model: LanguageModelV3): LanguageModelV3 => ({
 
           case 'tool-call':
           case 'tool-result':
-          case 'tool-approval-request':
           case 'file':
           case 'source':
             content.push(value);
@@ -307,14 +251,10 @@ export const wrapStreamOnly = (model: LanguageModelV3): LanguageModelV3 => ({
       reader.releaseLock();
     }
 
-    // Flatten V3 structured usage / finishReason to V2-compatible shapes
-    // before returning. AiderDesk treats our wrapper as `LanguageModelV2`
-    // at runtime; surfacing V3-shaped values directly here lands them in
-    // the React renderer as objects and crashes with React #31.
     return {
       content,
-      finishReason: flattenFinishReason(finishReason) as unknown as LanguageModelV3FinishReason,
-      usage: flattenUsage(usage) as unknown as LanguageModelV3Usage,
+      finishReason,
+      usage,
       providerMetadata,
       warnings,
       request,
